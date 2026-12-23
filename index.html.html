@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Queue</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--forest:#183B32;--dark:#102B25;--ivory:#F7F5EF;--antique:#EFECE3;--gold:#B69A63;--sage:#A8B5A3;--ink:#292D2A}
+*{box-sizing:border-box}body{margin:0;background:var(--ivory);color:var(--ink);font:15px/1.6 Inter,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,.big{font-family:'Cormorant Garamond',serif;font-weight:600;margin:0 0 12px;line-height:1.1}
+main{max-width:980px;margin:auto;padding:24px}
+header{background:var(--forest);color:var(--ivory);padding:14px 24px;display:flex;gap:20px;align-items:center;flex-wrap:wrap;border-bottom:2px solid var(--gold)}
+header a{color:var(--ivory)}
+button,input{font:inherit;padding:10px 14px;border:1px solid var(--sage);border-radius:3px;background:#fff;color:var(--ink)}
+button{cursor:pointer;background:var(--antique)}button.go{background:var(--forest);color:var(--ivory);padding:14px 22px}
+form{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.stats{display:flex;flex-wrap:wrap;border-block:1px solid var(--sage);margin:16px 0}.stats div{flex:1 1 120px;padding:12px}.stats b{display:block;font:600 34px 'Cormorant Garamond',serif}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;border-bottom:1px solid var(--antique)}
+.c{text-align:center}.big{font-size:clamp(110px,28vw,280px);color:var(--forest)}
+.bar{height:3px;background:var(--antique)}.bar i{display:block;height:100%;background:var(--gold);transition:width .8s}
+.tv{min-height:100vh;background:var(--dark);color:var(--ivory);display:flex;flex-direction:column;justify-content:center;font-size:3vw}.tv .big{color:var(--ivory);font-size:36vw}
+.fade{animation:f .8s}@keyframes f{from{opacity:0}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style><link rel="manifest" href="manifest.webmanifest">
+</head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+// Fill in these four. The anon key is safe to publish; never put the service_role key here.
+const URL_='https://cbqiizjonbbxgrxxtwpf.supabase.co', KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNicWlpempvbmJieGdyeHh0d3BmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc5NTAxMTcsImV4cCI6MjExMzUyNjExN30.1ut15eVMab4jRte4TFe4jBEcIDqS2HiwVSdsawlHzVg', CLINIC='42c5c379-13fb-4d5f-81b8-c3c6d70d3d75', TZ='Asia/Kolkata';
+const db=supabase.createClient(URL_,KEY), app=document.getElementById('app');
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const no=n=>n==null?'—':String(n).padStart(3,'0'), link=h=>location.href.split('#')[0]+h;
+const rpc=async(f,a)=>{const{data,error}=await db.rpc(f,a);if(error)throw error;return data};
+const every=(ms,f)=>{const run=()=>f().catch(()=>{const e=$('err');if(e)e.textContent='Connection lost. Retrying.'});run();setInterval(run,ms)};
+
+function registerForm(done){
+  let req=crypto.randomUUID();
+  $('reg').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;
+    try{const t=await rpc('register',{c:CLINIC,p_name:f.n.value,p_phone:f.p.value,p_req:req});await rpc('set_details',{t,p_email:f.email.value,p_age:f.age.value?+f.age.value:null,p_notes:f.notes.value});req=crypto.randomUUID();f.reset();done(t)}
+    catch(x){alert(x.message)}b.disabled=false};
+}
+const FORM='<form id="reg"><input name="n" placeholder="Full name" required minlength="2"><input name="p" type="tel" placeholder="+91 mobile number" required><input name="email" type="email" placeholder="Email (optional)"><input name="age" type="number" min="0" max="120" placeholder="Age (optional)"><input name="notes" maxlength="300" placeholder="Appointment note (optional)"><label><input type="checkbox" required> Patient agrees to the <a href="#privacy" target="_blank">privacy notice</a></label><button class="go">Register patient</button></form>';
+
+function join(){
+  app.innerHTML='<main><h1>Join today’s queue</h1>'+FORM+'</main>';
+  registerForm(t=>{location.hash='t='+t});
+}
+function patient(t){
+  app.innerHTML='<main class="c" id="v">Loading your place…</main>';
+  navigator.serviceWorker?.register('sw.js');
+  let last;
+  every(5000,async()=>{
+    const q=await rpc('track',{t});if(!q){$('v').textContent='This link is not valid. Ask reception for a new one.';return}
+    const a=q.ahead,st=q.old?'This queue has closed':q.status==='current'?'It is your turn. Please proceed to the consultation room.':q.status!=='waiting'?{completed:'Your visit is complete',skipped:'You were skipped. Please see reception.',cancelled:'Your registration was cancelled'}[q.status]:q.paused?'The queue is paused':a<=1?'You are next':a<=q.t2?'Please get ready':a<=q.t1?'Your turn is approaching':'Waiting';
+    const live=!q.old&&['waiting','current'].includes(q.status);
+    $('v').innerHTML=`<h2>${esc(q.clinic)}</h2><p>${esc(q.name)}, your queue number</p><div class="big">${no(q.token)}</div>
+    <h2>${st}</h2>${live?`<p>Now serving ${no(q.current)}<br>Patients ahead: ${a}</p><div class="bar"><i style="width:${100/(a+1)}%"></i></div>`:''}
+    <p><button id="al">Alert me while this page is open</button></p><p>Updated ${new Date().toLocaleTimeString()}<br>Clinic: <a href="tel:${esc(q.phone)}">${esc(q.phone)}</a></p><p id="err"></p>`;
+    $('al').hidden=!('Notification'in window)||Notification.permission==='granted';
+    $('al').onclick=()=>Notification.requestPermission();
+    last=st;
+  });
+}
+function tv(){
+  app.innerHTML='<main class="tv c" style="max-width:none"><div id="v"></div><div id="time"></div><div id="err"></div></main>';
+  let last;
+  setInterval(()=>$('time').textContent=new Date().toLocaleString('en-IN',{timeZone:TZ}),1000);
+  every(3000,async()=>{const q=await rpc('display',{c:CLINIC});$('err').textContent='';
+    $('v').innerHTML=`<h2>${esc(q.clinic)}</h2>${q.paused?'Queue paused':'Now serving'}<div class="big ${last!==q.current?'fade':''}">${no(q.current)}</div>Next: ${(q.next||[]).map(no).join(' &nbsp; ')||'none'}`;
+    last=q.current});
+}
+async function staff(){
+  const{data:{session}}=await db.auth.getSession();
+  if(!session){app.innerHTML='<main><h1>Staff sign in</h1><form id="in"><input name="e" type="email" placeholder="Email" required><input name="p" type="password" placeholder="Password" required><button class="go">Sign in</button></form></main>';
+    $('in').onsubmit=async e=>{e.preventDefault();const{error}=await db.auth.signInWithPassword({email:e.target.e.value,password:e.target.p.value});error?alert(error.message):staff()};return}
+  app.innerHTML=`<header><h2 style="margin:0">Smart Queue</h2><a href="#display" target="_blank">Waiting room display</a><button id="out">Sign out</button></header>
+  <main><div id="stats" class="stats"></div><button class="go" id="next">Mark as attended / Next patient</button> <button id="pause"></button>
+  <h2 style="margin-top:28px">Next five</h2><p id="five"></p><h2>Register</h2>${FORM}<p id="made"></p><h2>Today’s queue</h2><div class="wrap" id="list"></div>
+  <h2>Self-registration code</h2><div id="qr"></div>
+  <details id="hist"><summary>Patient history</summary><input id="find" placeholder="Search name or phone"><div class="wrap" id="past"></div></details>
+  <details><summary>Settings</summary><form id="set"><input name="name" placeholder="Clinic name" required><input name="address" placeholder="Address"><input name="contact_number" placeholder="Contact number"><input name="hours" placeholder="Operating hours">
+  <label>Approaching at <input name="t_approach" type="number" min="2" required></label><label>Get ready at <input name="t_ready" type="number" min="1" required></label>
+  <label><input name="self_register" type="checkbox"> Allow self-registration</label><label>Logo <input name="file" type="file" accept="image/*"></label><button class="go">Save settings</button></form></details><p id="err"></p></main>`;
+  new QRCode($('qr'),{text:link('#join'),width:160,height:160});
+  let s,rows=[];
+  const load=async()=>{
+    const day=new Date().toLocaleDateString('en-CA',{timeZone:TZ});
+    const r=await db.from('queue_sessions').select().eq('session_date',day).maybeSingle();if(r.error)throw r.error;s=r.data;
+    rows=[];if(s){const q=await db.from('queue_entries').select('*,patients(full_name)').eq('session_id',s.id).order('sort');if(q.error)throw q.error;rows=q.data}
+    const n=x=>rows.filter(r=>x.includes(r.status)).length, d=rows.filter(r=>r.status==='completed'&&r.called_at).map(r=>(new Date(r.attended_at)-new Date(r.called_at))/6e4);
+    $('stats').innerHTML=[['Now serving',no(s?.current_token)],['Registered',rows.length],['Waiting',n(['waiting'])],['Completed',n(['completed'])],['Skipped or cancelled',n(['skipped','cancelled'])],['Average minutes',d.length?Math.round(d.reduce((a,b)=>a+b)/d.length):'—']].map(([k,v])=>`<div>${k}<b>${v}</b></div>`).join('');
+    $('pause').textContent=s?.status==='paused'?'Resume queue':'Pause queue';
+    const btn=(r,a,l)=>`<button data-a="${a}" data-id="${r.id}">${l}</button> `;
+    $('list').innerHTML=rows.length?'<table><tr><th>Token<th>Name<th>Time<th>Status<th>Actions</tr>'+rows.map(r=>`<tr><td>${no(r.token_number)}<td>${esc(r.patients.full_name)}<td>${new Date(r.registered_at).toLocaleTimeString([],{timeStyle:'short'})}<td>${r.status}<td>${['waiting','current'].includes(r.status)?btn(r,'skip','Skip'):''}${r.status==='skipped'?btn(r,'recall','Recall'):''}${['waiting','current','skipped'].includes(r.status)?btn(r,'cancel','Cancel'):''}<button data-copy="${r.tracking_token}">Copy link</button>`).join('')+'</table>':'No patients yet today. Register the first one above.';
+    $('five').textContent=rows.filter(r=>r.status==='waiting').slice(0,5).map(r=>no(r.token_number)+' '+r.patients.full_name).join(', ')||'No one is waiting';
+    $('err').textContent='';
+  };
+  let past=[];
+  const show=()=>{const k=$('find').value.toLowerCase();$('past').innerHTML='<table>'+past.filter(r=>(r.patients.full_name+r.patients.phone_number).toLowerCase().includes(k)).map(r=>`<tr><td>${r.queue_sessions.session_date}<td>${no(r.token_number)}<td>${esc(r.patients.full_name)}<br>${esc(r.patients.phone_number)}<td>${r.status}<td>${esc(r.notes)}<td><button data-erase="${r.patients.id}">Delete</button>`).join('')+'</table>'};
+  $('find').oninput=show;
+  $('past').onclick=async e=>{const id=e.target.dataset.erase;if(!id||!confirm('Permanently delete this patient and all their visits?'))return;
+    try{await rpc('erase_patient',{p:id});past=past.filter(r=>r.patients.id!==id);show();load()}catch(x){alert(x.message)}};
+  $('hist').ontoggle=async()=>{const q=await db.from('queue_entries').select('token_number,status,notes,patients(id,full_name,phone_number),queue_sessions(session_date)').order('registered_at',{ascending:false}).limit(500);if(q.error)return alert(q.error.message);past=q.data;show()};
+  const F=$('set'), keys=['name','address','contact_number','hours','t_approach','t_ready'];
+  db.from('clinics').select().eq('id',CLINIC).single().then(({data})=>{if(!data)return;keys.forEach(k=>F.elements[k].value=data[k]??'');F.elements.self_register.checked=data.self_register});
+  F.onsubmit=async e=>{e.preventDefault();const v=Object.fromEntries(keys.map(k=>[k,F.elements[k].value]));v.self_register=F.elements.self_register.checked;
+    const file=F.elements.file.files[0];
+    if(file){if(file.size>200000)return alert('Choose a logo under 200 KB');v.logo=await new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(file)})}
+    const{error}=await db.from('clinics').update(v).eq('id',CLINIC);alert(error?error.message:'Settings saved')};
+  const act=async(a,id)=>{try{await rpc('queue_action',{p_action:a,p_entry:id??null})}catch(x){alert(x.message)}await load()};
+  $('next').onclick=async e=>{const b=e.target;b.disabled=true;await act('next',s?.current_entry);b.disabled=false};
+  $('pause').onclick=()=>act(s?.status==='paused'?'resume':'pause');
+  $('list').onclick=e=>{const{a,id,copy}=e.target.dataset;if(copy)navigator.clipboard.writeText(link('#t='+copy)).then(()=>e.target.textContent='Copied');else if(a&&(a==='recall'||confirm(a+' this patient?')))act(a,id)};
+  $('out').onclick=async()=>{await db.auth.signOut();location.reload()};
+  registerForm(t=>{$('made').innerHTML=`Registered. Tracking link: <a href="${link('#t='+t)}">${link('#t='+t)}</a> <button id="share">Share link</button>`;$('share').onclick=()=>{const url=link('#t='+t);navigator.share?navigator.share({url}):navigator.clipboard.writeText(url).then(()=>alert('Link copied'))};load()});
+  db.channel('q').on('postgres_changes',{event:'*',schema:'public'},()=>load()).subscribe();
+  every(15000,load);
+}
+const h=location.hash.slice(1);
+const privacy=()=>app.innerHTML='<main><h1>Privacy notice</h1><p>This clinic collects your name and mobile number, and any email, age or appointment note you give, only to run today’s queue and keep your visit record. Clinic staff can see these details. The waiting room screen shows token numbers only. Data is stored with Supabase. To see, correct or delete your data, ask at reception.</p></main>';
+h==='privacy'?privacy():h.startsWith('t=')?patient(h.slice(2)):h==='join'?join():h==='display'?tv():staff();
+if(h==='join'||h==='display'||h.startsWith('t='))rpc('public_clinic',{c:CLINIC}).then(c=>{const d=document.createElement('div');d.className='c';d.innerHTML=(c.logo?`<img src="${esc(c.logo)}" alt="" style="max-height:72px">`:'')+`<p>${esc(c.name)}<br>${esc(c.address)}<br>${esc(c.hours)}</p>`;(h==='display'?app.firstElementChild:app).prepend(d)});
+onhashchange=()=>location.reload();
+</script><script>
+if(location.hash.startsWith('#t=')){
+  const t=location.hash.slice(3);
+  const VAPID='BONbNfo8vc1nmT6YCGIYGwMzzRvqM5g0s1UjePE-oN0ot_-Fg78NdCux0oLwzDZr-cWett7iawfzPSSHUTmnZaE';
+  const box=document.createElement('div');box.className='c';
+  box.innerHTML='<p><button class="go">Turn on background alerts</button></p><p role="status"></p>';
+  app.after(box);
+  const btn=box.querySelector('button'),msg=box.lastChild;
+  new MutationObserver(()=>{const a=$('al');if(a)a.parentElement.hidden=true}).observe(app,{childList:true,subtree:true});
+  const subscribe=async()=>{
+    try{
+      if(!('serviceWorker'in navigator&&'PushManager'in window&&'Notification'in window))throw new Error('Not supported here. On iPhone, first use Share > Add to Home Screen and open it from there.');
+      if(await Notification.requestPermission()!=='granted')throw new Error('Notifications are blocked. Allow them in browser settings.');
+      await navigator.serviceWorker.register('sw.js');
+      const reg=await navigator.serviceWorker.ready;
+      const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:VAPID});
+      await rpc('subscribe_push',{t,s:sub.toJSON()});
+      btn.hidden=true;msg.textContent='Background alerts are on. You can close this page.';
+    }catch(x){msg.textContent=x.message}
+  };
+  btn.onclick=subscribe;
+  if(window.Notification&&Notification.permission==='granted')subscribe();
+}
+</script>
+</body></html>
